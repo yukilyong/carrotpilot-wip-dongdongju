@@ -269,6 +269,29 @@ static bool hyundai_tx_hook(const CANPacket_t *to_send) {
     }
   }
 
+  // Legacy blinker UDS (0x770, bus 1): only exact session/tester-present/
+  // IOControl BC15/BC16 payloads, zero padding. Grandeur IG verified.
+  if (addr == 0x770) {
+    if ((GET_BUS(to_send) != 1) || (GET_LEN(to_send) != 8)) {
+      return false;
+    }
+    const uint8_t b0 = GET_BYTE(to_send, 0);
+    const uint8_t b1 = GET_BYTE(to_send, 1);
+    const uint8_t b2 = GET_BYTE(to_send, 2);
+    const uint8_t b3 = GET_BYTE(to_send, 3);
+    const uint8_t b4 = GET_BYTE(to_send, 4);
+    const bool tail_zero = (GET_BYTE(to_send, 5) == 0U) && (GET_BYTE(to_send, 6) == 0U) && (GET_BYTE(to_send, 7) == 0U);
+    bool allowed = false;
+    if (tail_zero && (b3 == 0U) && (b4 == 0U) && (b0 == 2U)) {
+      allowed = ((b1 == 0x10U) && ((b2 == 0x03U) || (b2 == 0x01U))) ||
+                ((b1 == 0x3EU) && ((b2 == 0x80U) || (b2 == 0x00U)));
+    } else if (tail_zero && (b0 == 4U) && (b1 == 0x2FU) && (b2 == 0xBCU)) {
+      allowed = ((b3 == 0x15U) || (b3 == 0x16U)) && ((b4 == 0x03U) || (b4 == 0x00U));
+    } else {
+    }
+    return allowed;
+  }
+
   // FCA11: Block any potential actuation
   if (false && addr == 0x38D) {
     int CR_VSM_DecCmd = GET_BYTE(to_send, 1);
