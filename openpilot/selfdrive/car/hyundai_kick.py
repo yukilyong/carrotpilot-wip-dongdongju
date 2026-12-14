@@ -4,7 +4,7 @@ from openpilot.common.tbt_signal import lane_request
 from openpilot.common.runtime_diagnostics import PhaseTiming
 from openpilot.selfdrive.car.bluetooth_tap import BluetoothTap
 
-from opendbc.car.hyundai.values import HyundaiSafetyFlags, HyundaiExtFlags
+from opendbc.car.hyundai.values import HyundaiSafetyFlags, HyundaiExtFlags, HyundaiFlags
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.stalks import CLASSIC_STALK, ALT_STALK, decode_stalk
 from opendbc.car.hyundai.spas import StockMonitor, SPAS
@@ -15,12 +15,17 @@ from tools.jetlink.blink_protocol import Process, fresh  # noqa: TID251 -- commo
 
 class KickOutput:
   def __init__(self, cp, params, *, event=None):
-    self.configured = (cp.brand == 'hyundai' and not cp.passive and
-                       any(cfg.safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK for cfg in cp.safetyConfigs))
+    self.canfd = (cp.brand == 'hyundai' and not cp.passive and
+                  any(cfg.safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK for cfg in cp.safetyConfigs))
+    # Legacy (non-CANFD) Hyundai: common policy direction only; output is UDS
+    # force/release in CarController (0x770 BC15/BC16, Grandeur IG verified).
+    self.legacy = (cp.brand == 'hyundai' and not cp.passive and not self.canfd and
+                   not (getattr(cp, 'flags', 0) & HyundaiFlags.CANFD))
+    self.configured = self.canfd or self.legacy
     self.params = params
     self.update_timing = PhaseTiming()
     self.event = event
-    self.owner = Owner('CANFD Kick')
+    self.owner = Owner('CANFD Kick' if self.canfd else 'Legacy UDS Kick')
     self.bus = CanBus(cp).ECAN if self.configured else None
     self.stalk_address = ALT_STALK if getattr(cp, 'extFlags', 0) & HyundaiExtFlags.CANFD_ALT_BLINKER_STALKS else CLASSIC_STALK
     self.contract = StockMonitor(self.bus)
@@ -48,13 +53,21 @@ class KickOutput:
     self.tapping = False
     self.ready = False
 
+  def _output_param(self):
+    return self.params.get_bool('LegacyBlinkerUds' if self.legacy else 'CanfdBlinkerKick')
+
   def observe_driver(self, frames, cs, now):
     if not self.configured:
+      return
+    if self.legacy:
+      # No CAN-FD stalk/SPAS decoding on legacy cars; lamp state in CarState
+      # and CarController driver-lamp priority handle override.
+      self.driver_counts = [getattr(cs, 'leftBlinkerStalkCount', 0), getattr(cs, 'rightBlinkerStalkCount', 0)]
       return
     # USB/BLE can synthesize lever input. Trust the selected independent message only
     # after Kick has acquired the shared lease and drained their commands.
     exclusive = (self.owner.held and 0 <= now - self.owner.renewed < .2 and
-                 self.params.get_bool('CanfdBlinkerKick') and self.params.get_bool('IsOnroad') and cs.canValid)
+                 self._output_param() and self.params.get_bool('IsOnroad') and cs.canValid)
     source_counts = (getattr(cs, 'leftBlinkerStalkCount', 0), getattr(cs, 'rightBlinkerStalkCount', 0))
     # Preserve ordinary lever events while Kick is off or awaiting ownership.
     # Apply deltas so changing the source cannot manufacture a lever press.
@@ -104,7 +117,7 @@ class KickOutput:
 
   def update(self, valid, now):
     self.update_timing.reset()
-    enabled = self.configured and valid and self.params.get_bool('IsOnroad') and self.params.get_bool('CanfdBlinkerKick')
+    enabled = self.configured and valid and self.params.get_bool('IsOnroad') and self._output_param()
     self.update_timing.mark('kick_params')
     if not enabled or now >= self.next_update:
       self.owner.acquire(enabled)
@@ -118,15 +131,15 @@ class KickOutput:
     # independent driver message must remain fresh throughout that session.
     stock_ready = self.contract.stock_ready(now)
     if self.request_id is None:
-      self.contract_admitted = stock_ready
+      self.contract_admitted = True if self.legacy else stock_ready
     driver_active = self.driver_direction not in (None, 0) or 0 <= now - self.driver_pressed_at < .2
-    driver_valid = self.driver_direction is not None and 0 <= now - self.driver_stamp < .35
+    driver_valid = True if self.legacy else (self.driver_direction is not None and 0 <= now - self.driver_stamp < .35)
     self.update_timing.mark('kick_contract')
     return enabled and self.owner.held and self.contract_admitted and driver_valid and not driver_active
 
   def request(self, cs, now, initialized, ready, *, clock=None, model=None, lateral_active=False):
     """Translate the existing source's fresh hold/tap into a leased SPAS direction."""
-    enabled = self.configured and self.params.get_bool('IsOnroad') and self.params.get_bool('CanfdBlinkerKick')
+    enabled = self.configured and self.params.get_bool('IsOnroad') and self._output_param()
     if self.worker is not None and (not enabled or self.worker.process.poll() is not None):
       self.worker.close(wait=False)
       self.worker = None
@@ -228,9 +241,15 @@ class KickOutput:
 
   def feedback(self, cs, now, frames):
     """Acknowledge submitted SPAS frames; the common source separately observes the lamps."""
-    sent = self.request_id is not None and any(
-      address == 0x16A and len(data) == 32 and (data[16] >> 5) & 7 == self.request_side
-      for address, data, _ in frames)
+    if self.legacy:
+      sent = self.request_id is not None and any(
+        address == 0x770 and len(data) == 8 and data[1] == 0x2F and data[4] == 0x03 and
+        data[3] == 0x14 + (self.request_side - 2)
+        for address, data, _ in frames)
+    else:
+      sent = self.request_id is not None and any(
+        address == 0x16A and len(data) == 32 and (data[16] >> 5) & 7 == self.request_side
+        for address, data, _ in frames)
     if sent:
       if self.first_sent is None:
         self.first_sent = now
@@ -251,7 +270,7 @@ class KickOutput:
       self.feedback_at = now + .05
 
   def isolate(self, frames, model, now):
-    if not self.configured:
+    if not self.configured or self.legacy:
       return frames
     directions = {data[16] >> 5 for addr, data, _ in frames if addr == 0x16A and len(data) == 32}
     direction = 1 if 3 in directions else 2 if 4 in directions else 0

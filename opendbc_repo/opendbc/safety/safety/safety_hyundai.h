@@ -42,6 +42,7 @@ static const CanMsg HYUNDAI_TX_MSGS[] = {
   {1265, 2, 4},               // CLU11, Bus 0, 2
   {0x7D0, 0, 8}, // radar UDS TX addr Bus 0 (for radar disable)   // 2000
   {0x7b1, 0, 8},
+  {0x770, 1, 8}, // legacy blinker UDS TX addr Bus 1 (OBD), Grandeur IG verified 2026-12-14
 };
 
 #define HYUNDAI_COMMON_RX_CHECKS(legacy)                                                                                                                  \

@@ -233,6 +233,10 @@ class CarController(CarControllerBase):
     self.kick_direction = 0  # Fresh common-policy request, supplied by card.
     self.kick_request_id = self.aprk_request_id = None
     self.blinker_side = 0
+    self.legacy_blinker_uds = False
+    self.legacy_blinker_side = 0  # 0 none, 1 left, 2 right (forced via UDS 0x770)
+    self.legacy_blinker_frame = 0
+    self.legacy_blinker_blocked = False
 
     self.activateCruise = 0
     self.button_wait = 12
@@ -344,6 +348,52 @@ class CarController(CarControllerBase):
       ret.extend(hyundaicanfd.create_spas_messages(self.packer, self.CAN, self.frame, self.blinker_side == 3, self.blinker_side == 4))
     return ret
 
+  def legacy_blinker_uds_msgs(self, CC, CS):
+    # Grandeur IG verified 2026-12-14: diag 0x770 bus 1, session 10 03,
+    # IOControl BC15=left BC16=right, 03=force 00=release, ~5s session timeout.
+    ret = []
+    if self.CP.flags & HyundaiFlags.CANFD:
+      return ret
+    want = 0
+    # kick_direction comes from card's common policy (ATC/NOO lane-change
+    # intent): 3=left, 4=right, same source as CAN-FD Kick.
+    if not self.kick_direction:
+      self.legacy_blinker_blocked = False
+    if self.legacy_blinker_uds and CC.enabled and not self.legacy_blinker_blocked:
+      if self.kick_direction == 3 and not CS.out.leftBlinker:
+        want = 1
+      elif self.kick_direction == 4 and not CS.out.rightBlinker:
+        want = 2
+    # Guards like CAN-FD Kick: hold at least 2 s, never force past 15 s.
+    if self.legacy_blinker_side:
+      held = self.frame - self.legacy_blinker_frame
+      if held >= 1500:
+        want = 0
+        self.legacy_blinker_blocked = True
+      elif not want and held < 200 and self.legacy_blinker_uds and CC.enabled:
+        opposite = CS.out.rightBlinker if self.legacy_blinker_side == 1 else CS.out.leftBlinker
+        if not opposite:
+          want = self.legacy_blinker_side
+    def msg(payload):
+      dat = [len(payload)] + payload
+      dat.extend([0] * (8 - len(dat)))
+      return CanData(0x770, bytes(dat), 1)
+    if want and want != self.legacy_blinker_side:
+      if self.legacy_blinker_side:
+        ret.append(msg([0x2F, 0xBC, 0x14 + self.legacy_blinker_side, 0x00]))
+      ret.append(msg([0x10, 0x03]))
+      self.legacy_blinker_side = want
+      self.legacy_blinker_frame = self.frame
+    elif want:
+      if self.frame - self.legacy_blinker_frame == 1:
+        ret.append(msg([0x2F, 0xBC, 0x14 + want, 0x03]))
+      elif self.frame % 100 == 0:  # 1 Hz tester present, session timeout ~5 s
+        ret.append(make_tester_present_msg(0x770, 1, suppress_response=True))
+    elif self.legacy_blinker_side:
+      ret.append(msg([0x2F, 0xBC, 0x14 + self.legacy_blinker_side, 0x00]))
+      self.legacy_blinker_side = 0
+    return ret
+
   def update(self, CC, CS, now_nanos):
     self.runtime_timing.reset()
 
@@ -395,6 +445,7 @@ class CarController(CarControllerBase):
       self.blinker_control = (any(cfg.safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK for cfg in self.CP.safetyConfigs)
                               and params.get_bool("CanfdBlinkerKick"))
       self.blinker_kick_mode = params.get_int("CanfdBlinkerKickMode")
+      self.legacy_blinker_uds = params.get_bool("LegacyBlinkerUds")
       self.hapticFeedbackWhenSpeedCamera = int(params.get_int("HapticFeedbackWhenSpeedCamera"))
 
       self.button_spam1 = params.get_int("CruiseButtonTest1")
@@ -774,6 +825,7 @@ class CarController(CarControllerBase):
       # 20 Hz LFA MFA message
       if self.frame % 5 == 0 and self.CP.flags & HyundaiFlags.SEND_LFA.value:
         can_sends.append(hyundaican.create_lfahda_mfc(self.packer, CC, self.blinking_signal))
+      can_sends.extend(self.legacy_blinker_uds_msgs(CC, CS))
 
       # 5 Hz ACC options
       if self.frame % 20 == 0 and self.CP.openpilotLongitudinalControl and self.pedal_interceptor is None:
