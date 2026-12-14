@@ -62,7 +62,7 @@ def deceleration_source_presentation(source: str | None, *, vehicle_navi_active:
 def format_vehicle_navi_junction(junction_type: int, side: int, distance_m: int | float) -> str:
   """Return compact HUD/cluster label for stock-navi fork/merge guidance, or empty string."""
   jtype = int(junction_type or 0)
-  if jtype == 1:
+  if jtype in (1, 3):
     kind = "FORK"
   elif jtype == 2:
     kind = "MERGE"
@@ -90,3 +90,25 @@ def navigation_status_presentation(vehicle_available: bool, external_active: boo
 def external_navigation_connected(legacy_remote: str | None, carrot_navi_connected: bool) -> bool:
   """Return external-navigation connectivity without consulting speed-control state."""
   return bool(str(legacy_remote or "").strip()) or bool(carrot_navi_connected)
+
+
+def vehicle_navi_fork_preview_badge(sm) -> str:
+  """Show physical forks without implying the driver should take them."""
+  alive, valid = getattr(sm, 'alive', {}), getattr(sm, 'valid', {})
+  if not all(alive.get(k) and valid.get(k) for k in ('carState', 'carrotMan')):
+    return ""
+  cm = sm['carrotMan']
+  connected = alive.get('carrotNavi') and valid.get('carrotNavi') and getattr(sm['carrotNavi'], 'connected', False)
+  if getattr(cm, 'externalRouteActive', False) or external_navigation_connected(getattr(cm, 'remote', ''), connected):
+    return ""
+
+  cs = sm['carState']
+  preview = getattr(cs, 'vehicleNaviForkPreview', None)
+  if not getattr(cs, 'canValid', False) or preview is None or preview.side not in (1, 2, 3) or not 0 < preview.distance <= 2000:
+    return ""
+  dist = f"{preview.distance / 1000:.1f}km" if preview.distance >= 1000 else f"{max(1, round(preview.distance))}m"
+  if preview.side == 3:
+    return f"MAIN {dist}" if preview.guidanceMatches else ""
+  if not preview.guidanceMatches:
+    return f"FORK {dist}"
+  return f"<- NAV {dist}" if preview.side == 1 else f"NAV -> {dist}"

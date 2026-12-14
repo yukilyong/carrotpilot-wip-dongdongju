@@ -26,8 +26,7 @@ from openpilot.selfdrive.navigation.vehicle_navi_route import read_ramp_status, 
 
 STOCK_ROUNDABOUT_GUIDANCE = {
   0x43: ("right", {"ko": "회전교차로 출구", "en": "Roundabout exit", "zh": "环岛出口"}),
-  0x60: ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"}),
-  0x69: ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"}),
+  **dict.fromkeys((0x60, 0x61, 0x68, 0x69, 0x6B), ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"})),
 }
 ROUNDABOUT_GUIDANCE = {
   **STOCK_ROUNDABOUT_GUIDANCE,
@@ -666,6 +665,11 @@ class CarrotServ:
     if self.external_navigation_active or CS is None:
       return 0, 0, 0
     jtype = int(getattr(CS, "vehicleNaviJunctionType", 0))
+    if (jtype == 0 and getattr(self, "vehicleNaviRouteDrive", False) and
+        getattr(self, "xTurnInfo", -1) < 0 and getattr(self, "nGoPosDist", 0) <= 0):
+      distance = getattr(CS, "vehicleNaviRightForkHintDistance", 0.0)
+      if 0 < distance <= 120:
+        return 3, 2, max(1, round(distance))
     if jtype not in (1, 2):
       return 0, 0, 0
     jside = int(getattr(CS, "vehicleNaviJunctionSide", 0))

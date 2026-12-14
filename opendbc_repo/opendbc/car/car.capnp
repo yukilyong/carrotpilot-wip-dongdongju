@@ -322,6 +322,15 @@ struct CarState {
   vehicleNaviLaneCount @139 :UInt8; # estimated number of lanes; 0 unknown
   vehicleNaviExitPoints @140 :List(VehicleNaviExitPoint); # raw stock-navi exit stubs (branch points) and exit tapers ahead
   vehicleNaviTurnSource @141 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
+  vehicleNaviRightForkHintDistance @142 :Float32; # EV9 display-only gentle right fork; meters, zero when inactive
+
+  vehicleNaviForkPreview @143 :VehicleNaviForkPreview; # EV4 display only, independent of ATC and exit points
+
+  struct VehicleNaviForkPreview {
+    distance @0 :Float32; # metres to the nearest corroborated diverge, 0 when absent
+    side @1 :UInt8; # 1 left, 2 right, 3 stay on mainline. Unconfirmed previews retain the physical 0x49 side.
+    guidanceMatches @2 :Bool; # explicit TBT agrees in both distance and direction
+  }
 
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)
