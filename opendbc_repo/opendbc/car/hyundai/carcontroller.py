@@ -240,6 +240,9 @@ class CarController(CarControllerBase):
     self.legacy_blinker_pending = 0
     self.legacy_blinker_pending_frame = 0
     self.legacy_blinker_forced = False
+    self.legacy_blinker_test_side = 0  # manual test trigger: 0 none, 1 left, 2 right
+    self.legacy_blinker_test_frame = 0
+    self.legacy_blinker_test_release = False  # suppress min-hold resurrection after test end/abort
 
     self.activateCruise = 0
     self.button_wait = 12
@@ -359,13 +362,44 @@ class CarController(CarControllerBase):
     # session on end/change, opposite lamp/hazard releases and blocks
     # re-force until the intent cycles off.
     ret = []
+    left, right = CS.out.leftBlinker, CS.out.rightBlinker
+    # Manual test trigger (LegacyBlinkerTest: 0=off, 1=left, 2=right), polled
+    # at 10 Hz. card owns sendcan, so this is the only way to force a lamp
+    # while driving. A set value forces that side for 5 s (500 frames), then
+    # the param is auto-cleared to 0 and the lamp released. Hazard, opposite
+    # lamp/lever intent, or the LegacyBlinkerUds gate turning off aborts and
+    # clears immediately. Invalid values and values set while the gate is off
+    # or on CAN-FD are consumed (cleared) so they cannot fire later.
+    if self.frame % 10 == 0 and not self.legacy_blinker_test_side:
+      test = Params().get_int("LegacyBlinkerTest")
+      if test:
+        opposite_on = right if test == 1 else left if test == 2 else True
+        if test in (1, 2) and self.legacy_blinker_uds and not (self.CP.flags & HyundaiFlags.CANFD) \
+            and not opposite_on and not (left and right):
+          self.legacy_blinker_test_side = test
+          self.legacy_blinker_test_frame = self.frame
+          self.legacy_blinker_test_release = False
+        else:
+          Params().put_int("LegacyBlinkerTest", 0)
     if self.CP.flags & HyundaiFlags.CANFD:
       return ret
-    left, right = CS.out.leftBlinker, CS.out.rightBlinker
     if not self.kick_direction:
       self.legacy_blinker_blocked = False
     want = 0
-    if self.legacy_blinker_uds and CC.enabled and not self.legacy_blinker_blocked:
+    test_ended = False
+    if self.legacy_blinker_test_side:
+      test_side = self.legacy_blinker_test_side
+      opposite = right if test_side == 1 else left
+      opposite_intent = self.kick_direction == (4 if test_side == 1 else 3)
+      if (not self.legacy_blinker_uds or opposite or (left and right) or opposite_intent
+          or self.frame - self.legacy_blinker_test_frame >= 500):
+        self.legacy_blinker_test_side = 0
+        self.legacy_blinker_test_release = True
+        test_ended = True
+        Params().put_int("LegacyBlinkerTest", 0)
+      else:
+        want = test_side
+    if not want and not test_ended and self.legacy_blinker_uds and CC.enabled and not self.legacy_blinker_blocked:
       if self.kick_direction == 3 and not right:
         want = 1
       elif self.kick_direction == 4 and not left:
@@ -379,7 +413,8 @@ class CarController(CarControllerBase):
       elif held >= 1500:
         want = 0
         self.legacy_blinker_blocked = True
-      elif not want and held < 200 and self.legacy_blinker_uds and CC.enabled and not self.legacy_blinker_blocked:
+      elif not want and held < 200 and self.legacy_blinker_uds and CC.enabled and not self.legacy_blinker_blocked \
+          and not self.legacy_blinker_test_release:
         want = self.legacy_blinker_side
     def msg(payload):
       dat = [len(payload)] + payload
@@ -418,6 +453,7 @@ class CarController(CarControllerBase):
       self.legacy_blinker_side = 0
       self.legacy_blinker_forced = False
       self.legacy_blinker_pending = 0
+      self.legacy_blinker_test_release = False
     elif not want:
       self.legacy_blinker_pending = 0
     return ret

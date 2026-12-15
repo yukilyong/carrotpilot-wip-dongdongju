@@ -354,6 +354,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CanfdBlinkerKick", {PERSISTENT, BOOL, "0"}},
     {"CanfdBlinkerKickMode", {PERSISTENT, INT, "1"}},
     {"LegacyBlinkerUds", {PERSISTENT, BOOL, "0"}},
+    {"LegacyBlinkerTest", {CLEAR_ON_MANAGER_START, INT, "0"}},  // manual test trigger: 0=off, 1=left, 2=right; auto-cleared after 5 s
     {"UsbNaviTbt", {PERSISTENT, BOOL, "0"}},
     {"CanfdDebug", {PERSISTENT, INT, "0"}},
 

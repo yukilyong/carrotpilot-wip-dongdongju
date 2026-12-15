@@ -538,7 +538,8 @@
               "params": [
                 "CanfdBlinkerKick",
                 "CanfdBlinkerKickMode",
-                "LegacyBlinkerUds"
+                "LegacyBlinkerUds",
+                "LegacyBlinkerTest"
               ]
             },
             {
@@ -2376,6 +2377,24 @@
       "default": 0,
       "unit": 1,
       "control": "toggle",
+      "risk": "high"
+    },
+    {
+      "group": "시작",
+      "name": "LegacyBlinkerTest",
+      "title": "레거시 깜박이 수동 테스트",
+      "descr": "수동 점등 테스트 트리거입니다. 0=꺼짐, 1=좌, 2=우. 「레거시 깜박이 출력 (UDS)」가 켜진 상태에서만 동작하며, 설정하면 해당 방향을 5초 강제구동한 뒤 자동으로 0으로 돌아가고 해제됩니다. 비상등·반대쪽 레버 조작 시 즉시 중단됩니다. 주행 중 강제구동 작동 확인용입니다.",
+      "egroup": "START",
+      "etitle": "Legacy Indicator Manual Test",
+      "edescr": "Manual lamp test trigger. 0=off, 1=left, 2=right. Only works with Legacy Indicator Output (UDS) enabled; forces that side for 5 s, then auto-clears to 0 and releases. Hazard or opposite lever aborts immediately. For verifying forced output while driving.",
+      "cgroup": "启动设置",
+      "ctitle": "旧款转向灯手动测试",
+      "cdescr": "手动点亮测试触发。0=关，1=左，2=右。仅在启用旧款转向灯输出(UDS)时工作；强制该侧5秒后自动清零并释放。双闪或反向拨杆立即中止。用于确认行驶中强制输出。",
+      "min": 0,
+      "max": 2,
+      "default": 0,
+      "unit": 1,
+      "control": "slider",
       "risk": "high"
     },
     {
