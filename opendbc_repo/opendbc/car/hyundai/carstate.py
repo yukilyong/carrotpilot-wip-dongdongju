@@ -3,6 +3,7 @@ import copy
 import math
 import numpy as np
 import ast
+import time
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs, DT_CTRL
@@ -18,6 +19,7 @@ from opendbc.car.hyundai.rear_gap import tbt_bsd_inputs
 from opendbc.car.hyundai.canfd_signals import SteeringRateSign, fresh_values, front_bsd, ev4_lane_position
 from opendbc.car.hyundai.lane_line_time import lane_line_time
 from opendbc.car.hyundai.vehicle_gps import VehicleGPS, register_vehicle_gps
+from opendbc.car.hyundai.usb_navi_tbt import UsbNaviTbtReceiver, pe02_to_tbt_values, extrapolate_distance
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams, CAMERA_SCC_CAR, HyundaiExtFlags, \
                                        HyundaiSafetyFlags, EV_MODE_ACTIVE_VALUES, EV_MODE_STATUS_ADDR, EV_MODE_STATUS_DLC, EV_MODE_STATUS_MSG, \
                                        EV_MODE_STATUS_SIGNAL
@@ -506,6 +508,11 @@ class CarState(CarStateBase):
     self.vehicleSpeedCameraParamsCounter = 0
     self.vehicleNaviEvents = []
     self.ev4DeferredBumps = []
+    # USB TBT (phone Gen5W navi, UDP 7001): param-gated, default off, display/shadow only.
+    self.usb_navi_tbt = UsbNaviTbtReceiver() if self.op_params.get_bool("UsbNaviTbt") else None
+    if self.usb_navi_tbt is not None:
+      self.usb_navi_tbt.start()
+    self._usb_navi_shadow_log_ts = 0.0
     self._read_vehicle_navi_curve_params()
     # joongyu01/speedcam: stock-navigation camera-kind policy (mobile zones, +-button skip, section average)
     self.speedcam_policy = SpeedcamPolicy()
@@ -1057,7 +1064,35 @@ class CarState(CarStateBase):
       self.main_enabled = not self.main_enabled
 
     ret.vehicleGps = self.vehicle_gps.update(cp, ret.vEgoRaw, ret.gearShifter == GearShifter.reverse)
+    self._apply_usb_navi_tbt(ret)
     return ret
+
+  def _apply_usb_navi_tbt(self, ret):
+    """Phone USB TBT: display availability + shadow ATC log only (no decel).
+
+    CAN vNAVI wins: if CAN already supplies TBT/speed-limit, USB is ignored.
+    FIELD_MAP/WARN_TYPE_MAP are empty until confirmed, so pe02 cannot decode
+    to a turn yet and trap/scc never create vehicleNaviEvents/school-zone.
+    """
+    if self.usb_navi_tbt is None:
+      return
+    if int(getattr(ret, "vehicleNaviTurnInfo", -1)) >= 0 or float(getattr(ret, "speedLimit", 0.0)) > 0:
+      return
+    snap = self.usb_navi_tbt.snapshot()
+    if snap is None:
+      return
+    ret.vehicleNaviAvailable = True
+    now = time.monotonic()
+    if now - self._usb_navi_shadow_log_ts >= 1.0:
+      self._usb_navi_shadow_log_ts = now
+      decoded = None
+      if "pe02" in snap:
+        values = pe02_to_tbt_values(snap["pe02"])
+        decoded = self._decode_vehicle_navi_tbt(values) if values else None
+        if decoded is not None:
+          decoded = {**decoded, "dist_m_now": extrapolate_distance(
+            decoded["dist_m"], snap["pe02"].get("_age_s", 0.0), float(getattr(ret, "vEgo", 0.0)))}
+      cloudlog.info(f"usb_navi_tbt shadow types={sorted(snap)} decoded={decoded} raw={snap}")
 
   @staticmethod
   def _vehicle_speed_camera_distance_time(raw_value):
